@@ -25,28 +25,16 @@ jobs:
         df -hT
         echo "=============================================================================="
 
-    # 增加可用磁盘空间
-    - name: Maximize build space
-      uses: easimon/maximize-build-space@master
-      with:
-
-        # 给 runner 根分区（diag 日志、checkout 等都在这里）留足余量，
-        # 之前 2048 太小，拉镜像时根分区被写满导致 job 直接崩溃
-        root-reserve-mb: 6144
-        swap-size-mb: 128
-        remove-dotnet: 'true'
-        remove-haskell: 'true'
-        remove-docker-images: 'true'
-        # 如果空间还是不够用，可以把以下开启，清理出更多空间
-        # remove-android: 'true'
-        # remove-codeql: 'true'
-        build-mount-path: '/var/lib/docker/'
-
-    - name: Restart docker
-      run: sudo service docker restart
-
-    - name: Free up disk space complete
+    # 清理预装软件腾出空间。镜像逐个拉取/推送/删除，峰值只占一个镜像的空间，
+    # 不需要 maximize-build-space 的 LVM 方案（它会把根分区写成 loop 设备，
+    # 拉镜像时反过来把根分区撑满，导致 runner 直接崩溃）
+    - name: Free up disk space
       run: |
+        sudo rm -rf /usr/share/dotnet
+        sudo rm -rf /opt/ghc
+        sudo rm -rf /usr/local/lib/android
+        sudo rm -rf /opt/hostedtoolcache/CodeQL
+        sudo docker image prune --all --force || true
         echo "Free up disk space complete"
         echo "=============================================================================="
         df -hT
@@ -59,7 +47,19 @@ jobs:
     # 这一步会额外拉取 buildkit 镜像并占空间，已移除
     - name: Build and push image Aliyun
       run: |
-        echo "${{ secrets.ALIYUN_REGISTRY_PASSWORD }}" | docker login --username "${{ secrets.ALIYUN_REGISTRY_USER }}" --password-stdin "${{ secrets.ALIYUN_REGISTRY }}"
+        logged_in=0
+        for i in 1 2 3; do
+          if echo "${{ secrets.ALIYUN_REGISTRY_PASSWORD }}" | docker login --username "${{ secrets.ALIYUN_REGISTRY_USER }}" --password-stdin "${{ secrets.ALIYUN_REGISTRY }}"; then
+            logged_in=1
+            break
+          fi
+          echo "Docker login failed, retry $i/3"
+          sleep 10
+        done
+        if [ "$logged_in" -ne 1 ]; then
+          echo "Docker login failed after 3 attempts"
+          exit 1
+        fi
         # 数据预处理,判断镜像是否重名
         declare -A duplicate_images
         declare -A temp_map
