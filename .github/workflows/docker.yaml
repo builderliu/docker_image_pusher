@@ -30,10 +30,13 @@ jobs:
       uses: easimon/maximize-build-space@master
       with:
 
-        root-reserve-mb: 2048
+        # 给 runner 根分区（diag 日志、checkout 等都在这里）留足余量，
+        # 之前 2048 太小，拉镜像时根分区被写满导致 job 直接崩溃
+        root-reserve-mb: 6144
         swap-size-mb: 128
         remove-dotnet: 'true'
         remove-haskell: 'true'
+        remove-docker-images: 'true'
         # 如果空间还是不够用，可以把以下开启，清理出更多空间
         # remove-android: 'true'
         # remove-codeql: 'true'
@@ -52,9 +55,8 @@ jobs:
     - name: Checkout Code
       uses: actions/checkout@v4
 
-    - name: Docker Setup Buildx
-      uses: docker/setup-buildx-action@v3
-
+    # 本工作流只用到 docker pull/tag/push，不需要 buildx；
+    # 这一步会额外拉取 buildkit 镜像并占空间，已移除
     - name: Build and push image Aliyun
       run: |
         echo "${{ secrets.ALIYUN_REGISTRY_PASSWORD }}" | docker login --username "${{ secrets.ALIYUN_REGISTRY_USER }}" --password-stdin "${{ secrets.ALIYUN_REGISTRY }}"
