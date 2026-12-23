@@ -23,6 +23,59 @@ from .core import (
 
 DEFAULT_MANIFEST = "images.txt"
 
+HELP_DATA = {
+    "name": "docker-image-pusher",
+    "description": "同步 Docker 镜像到阿里云镜像仓库（输出 JSON，便于 AI 调用）",
+    "invocation": "docker-image-pusher <command> [options]",
+    "common_options": {
+        "--manifest": f"镜像清单路径 (默认 {DEFAULT_MANIFEST})",
+        "--registry": "覆盖 ALIYUN_REGISTRY",
+        "--namespace": "覆盖 ALIYUN_NAME_SPACE",
+    },
+    "commands": {
+        "help": {
+            "description": "返回 JSON 格式的命令说明（AI 发现入口）",
+            "arguments": {"topic": "可选，只返回指定命令的说明"},
+            "example": "docker-image-pusher help sync",
+        },
+        "list": {
+            "description": "列出清单中的镜像及计算后的目标名",
+            "arguments": {},
+            "example": "docker-image-pusher list",
+        },
+        "validate": {
+            "description": "解析镜像引用并预览目标名，不写文件",
+            "arguments": {"images": "一个或多个镜像引用，可带 tag/@sha256/--platform"},
+            "example": "docker-image-pusher validate --platform=linux/arm64 alpine",
+        },
+        "add": {
+            "description": "向清单追加镜像（自动去重）",
+            "arguments": {"images": "一个或多个镜像引用"},
+            "example": "docker-image-pusher add ghcr.io/immich-app/immich-server:v3",
+        },
+        "sync": {
+            "description": "拉取、打标、推送到阿里云，逐个镜像返回结果",
+            "arguments": {
+                "--image": "只同步指定镜像，不读取清单",
+                "--dry-run": "仅预览目标名，不执行 docker 命令",
+                "--no-login": "跳过 docker login（已登录时使用）",
+            },
+            "example": "docker-image-pusher sync --dry-run",
+        },
+    },
+    "environment": {
+        "ALIYUN_REGISTRY": "阿里云仓库地址，sync 必需",
+        "ALIYUN_NAME_SPACE": "阿里云命名空间，sync 必需",
+        "ALIYUN_REGISTRY_USER": "阿里云仓库用户名，sync 必需",
+        "ALIYUN_REGISTRY_PASSWORD": "阿里云仓库密码，sync 必需（只从环境变量读，不作为命令参数）",
+    },
+    "exit_codes": {
+        "0": "成功",
+        "1": "操作失败",
+        "2": "配置或输入错误",
+    },
+}
+
 
 def _emit(payload: object, code: int = 0) -> int:
     print(json.dumps(payload, ensure_ascii=False, indent=2))
@@ -45,6 +98,9 @@ def _parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
+    help_cmd = sub.add_parser("help", help="输出 JSON 格式的命令说明")
+    help_cmd.add_argument("topic", nargs="?", help="只查看指定命令的说明")
+
     sub.add_parser("list", parents=[common], help="列出清单中的镜像及计算后的目标名")
 
     validate = sub.add_parser("validate", parents=[common], help="解析镜像引用并预览目标名")
@@ -59,6 +115,23 @@ def _parser() -> argparse.ArgumentParser:
     sync.add_argument("--no-login", action="store_true", help="跳过 docker login（已登录时使用）")
 
     return parser
+
+
+def cmd_help(args: argparse.Namespace) -> int:
+    if not args.topic:
+        return _emit(HELP_DATA)
+    if args.topic not in HELP_DATA["commands"]:
+        return _emit(
+            {"error": f"unknown command: {args.topic}", "commands": list(HELP_DATA["commands"])},
+            2,
+        )
+    return _emit(
+        {
+            "name": args.topic,
+            **HELP_DATA["commands"][args.topic],
+            "common_options": HELP_DATA["common_options"],
+        }
+    )
 
 
 def cmd_list(args: argparse.Namespace) -> int:
@@ -151,6 +224,7 @@ def cmd_sync(args: argparse.Namespace) -> int:
 def main(argv: Optional[list] = None) -> int:
     args = _parser().parse_args(argv)
     handlers = {
+        "help": cmd_help,
         "list": cmd_list,
         "validate": cmd_validate,
         "add": cmd_add,

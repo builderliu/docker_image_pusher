@@ -63,6 +63,23 @@ class ParseManifestTest(unittest.TestCase):
 
 
 class CliTest(unittest.TestCase):
+    def test_help(self):
+        code, data = run_cli("help")
+        self.assertEqual(code, 0)
+        self.assertIn("commands", data)
+        self.assertEqual(set(data["commands"]), {"help", "list", "validate", "add", "sync"})
+        self.assertIn("ALIYUN_REGISTRY", data["environment"])
+        self.assertIn("0", data["exit_codes"])
+
+        code, detail = run_cli("help", "sync")
+        self.assertEqual(code, 0)
+        self.assertEqual(detail["name"], "sync")
+        self.assertIn("--dry-run", detail["arguments"])
+
+        code, err = run_cli("help", "nope")
+        self.assertEqual(code, 2)
+        self.assertIn("unknown command", err["error"])
+
     def test_list_real_manifest(self):
         code, data = run_cli("list", "--registry", "registry.cn-shanghai.aliyuncs.com", "--namespace", "lgn")
         self.assertEqual(code, 0)
