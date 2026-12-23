@@ -151,7 +151,11 @@ def trigger(
         _run(["git", "push", "origin", state["branch"]], cwd=root)
     else:
         _run(
-            [gh_bin(), "workflow", "run", WORKFLOW, "--ref", state["branch"]],
+            [
+                gh_bin(), "workflow", "run", WORKFLOW,
+                "-R", repo_slug(root),
+                "--ref", state["branch"],
+            ],
             cwd=root,
         )
 
