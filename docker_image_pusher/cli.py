@@ -1,8 +1,10 @@
 """Command-line interface designed for both humans and AI agents.
 
-The actual image sync runs in GitHub Actions; this CLI manages the manifest,
-triggers the workflow, and reports run status. All commands emit JSON on stdout.
+Two sync modes share the same manifest and target-name rules:
+  - default: trigger GitHub Actions (for hosts without Docker, e.g. dev machine)
+  - --local: run docker pull/tag/push locally (for hosts with Docker, e.g. eraze)
 
+All commands emit JSON on stdout.
 Exit codes:
   0 - success
   1 - operation failed
@@ -17,20 +19,23 @@ import sys
 from pathlib import Path
 from typing import Optional
 
-from . import actions
+from . import actions, local
 from .core import active_lines, parse_manifest, read_manifest
 
 DEFAULT_MANIFEST = "images.txt"
 
 HELP_DATA = {
     "name": "docker-image-pusher",
-    "description": "通过 GitHub Actions 将镜像同步到阿里云镜像仓库（输出 JSON，便于 AI 调用）",
+    "description": "将 Docker 镜像同步到阿里云镜像仓库（输出 JSON，便于 AI 调用）",
     "invocation": "dip <command> [options]",
-    "workflow": "提交 images.txt 或 workflow_dispatch 触发 .github/workflows/docker.yaml，由远端 runner 执行 docker pull/tag/push",
+    "modes": {
+        "actions": "默认：通过提交 images.txt 或 workflow_dispatch 触发 .github/workflows/docker.yaml，由远端 runner 执行 docker pull/tag/push（适合没有 Docker 的机器）",
+        "local": "sync --local：在本机直接执行 docker pull/tag/push（适合装有 Docker 的服务器，如 eraze）",
+    },
     "common_options": {
         "--manifest": f"镜像清单路径 (默认 {DEFAULT_MANIFEST})",
-        "--registry": "预览目标名时覆盖 ALIYUN_REGISTRY",
-        "--namespace": "预览目标名时覆盖 ALIYUN_NAME_SPACE",
+        "--registry": "覆盖 ALIYUN_REGISTRY",
+        "--namespace": "覆盖 ALIYUN_NAME_SPACE",
     },
     "commands": {
         "help": {
@@ -54,13 +59,16 @@ HELP_DATA = {
             "example": "dip add ghcr.io/immich-app/immich-server:v3",
         },
         "sync": {
-            "description": "触发 GitHub Actions 同步清单中的镜像；清单有改动时自动提交并推送",
+            "description": "同步镜像。默认触发 GitHub Actions；加 --local 在本机直接执行 docker pull/tag/push",
             "arguments": {
-                "--wait": "等待 Action 运行结束并返回最终状态",
-                "--dry-run": "只预览将采用的触发方式和清单，不执行 git/gh",
-                "--message": "清单有改动时使用的 commit 信息",
+                "--local": "使用本机 Docker 直推模式（需本机已安装 Docker）",
+                "--wait": "[Actions 模式] 等待 Action 运行结束并返回最终状态",
+                "--message": "[Actions 模式] 清单改动时的 commit 信息",
+                "--image": "[local 模式] 只同步指定镜像，不读取清单",
+                "--no-login": "[local 模式] 跳过 docker login（已登录时使用）",
+                "--dry-run": "只预览目标名（local）或触发方式（Actions），不执行实际操作",
             },
-            "example": "dip add nginx:alpine && dip sync --wait",
+            "example": "dip add nginx:alpine && dip sync --wait  |  dip sync --local --image nginx:alpine",
         },
         "status": {
             "description": "查询最近一次（或指定）GitHub Actions 运行状态",
@@ -69,8 +77,10 @@ HELP_DATA = {
         },
     },
     "environment": {
-        "ALIYUN_REGISTRY": "远端 Action 从 GitHub Secrets 读取；本机仅用于 list/validate 预览完整目标名",
-        "ALIYUN_NAME_SPACE": "同上",
+        "ALIYUN_REGISTRY": "阿里云仓库地址；Actions 模式从 GitHub Secrets 读，local 模式从本机环境变量读",
+        "ALIYUN_NAME_SPACE": "阿里云命名空间；同上",
+        "ALIYUN_REGISTRY_USER": "local 模式必需，Actions 模式从 GitHub Secrets 读",
+        "ALIYUN_REGISTRY_PASSWORD": "local 模式必需，只从环境变量读，不作为命令参数",
     },
     "exit_codes": {
         "0": "成功",
@@ -97,7 +107,7 @@ def _parser() -> argparse.ArgumentParser:
 
     parser = argparse.ArgumentParser(
         prog="dip",
-        description="通过 GitHub Actions 同步 Docker 镜像到阿里云（输出 JSON，便于 AI 调用）",
+        description="同步 Docker 镜像到阿里云（输出 JSON，便于 AI 调用）",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -112,10 +122,13 @@ def _parser() -> argparse.ArgumentParser:
     add = sub.add_parser("add", parents=[common], help="向清单追加镜像（自动去重）")
     add.add_argument("images", nargs="+", help="要追加的镜像引用")
 
-    sync = sub.add_parser("sync", parents=[common], help="触发 GitHub Actions 同步")
-    sync.add_argument("--wait", action="store_true", help="等待 Action 运行结束并返回最终状态")
-    sync.add_argument("--dry-run", action="store_true", help="只预览触发方式，不执行 git/gh")
-    sync.add_argument("--message", default="chore: sync images", help="清单改动时的 commit 信息")
+    sync = sub.add_parser("sync", parents=[common], help="同步镜像（默认 GitHub Actions，--local 本机 Docker）")
+    sync.add_argument("--local", action="store_true", help="在本机直接执行 docker pull/tag/push")
+    sync.add_argument("--wait", action="store_true", help="[Actions] 等待 Action 运行结束并返回最终状态")
+    sync.add_argument("--message", default="chore: sync images", help="[Actions] 清单改动时的 commit 信息")
+    sync.add_argument("--image", nargs="+", help="[local] 只同步指定镜像，不读取清单")
+    sync.add_argument("--no-login", action="store_true", help="[local] 跳过 docker login")
+    sync.add_argument("--dry-run", action="store_true", help="只预览，不执行实际同步或触发")
 
     status = sub.add_parser("status", help="查询 GitHub Actions 运行状态")
     status.add_argument("run_id", nargs="?", help="指定 run ID，默认最近一次")
@@ -186,7 +199,53 @@ def cmd_add(args: argparse.Namespace) -> int:
     return _emit({"manifest": str(path), "added": added, "skipped": skipped})
 
 
+def _sync_local(args: argparse.Namespace) -> int:
+    if args.image:
+        specs = parse_manifest(args.image)
+    else:
+        manifest = _manifest_path(args.manifest)
+        path = Path(manifest)
+        if not path.is_file():
+            return _emit({"error": f"manifest not found: {path}"}, 2)
+        specs = parse_manifest(active_lines(read_manifest(manifest)))
+
+    if not specs:
+        return _emit({"ok": True, "local": True, "dry_run": args.dry_run, "count": 0, "results": []})
+
+    config = local.Config.from_env()
+    if args.registry:
+        config.registry = args.registry
+    if args.namespace:
+        config.namespace = args.namespace
+
+    if not args.dry_run:
+        missing = config.missing()
+        if missing:
+            return _emit({"error": "missing environment variables", "missing": missing}, 2)
+
+    results = local.sync_local(
+        specs,
+        config,
+        dry_run=args.dry_run,
+        login=not args.no_login,
+    )
+    ok = all(r["status"] in ("ok", "dry_run") for r in results)
+    return _emit(
+        {
+            "ok": ok,
+            "local": True,
+            "dry_run": args.dry_run,
+            "count": len(results),
+            "results": results,
+        },
+        0 if ok else 1,
+    )
+
+
 def cmd_sync(args: argparse.Namespace) -> int:
+    if args.local:
+        return _sync_local(args)
+
     manifest = _manifest_path(args.manifest)
     path = Path(manifest)
     if not path.is_file():

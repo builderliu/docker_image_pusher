@@ -1,4 +1,5 @@
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -112,6 +113,30 @@ class CliTest(unittest.TestCase):
         self.assertTrue(data["dry_run"])
         self.assertTrue(data["manifest"].endswith("images.txt"))
         self.assertIn(data["action"], ("commit_and_push", "push", "workflow_dispatch"))
+
+    def test_sync_local_dry_run(self):
+        env = {k: v for k, v in os.environ.items() if not k.startswith("ALIYUN_")}
+        code, data = run_cli(
+            "sync", "--local", "--dry-run",
+            "--image", "nginx:alpine",
+            "--registry", "registry.cn-shanghai.aliyuncs.com",
+            "--namespace", "lgn",
+            env=env,
+        )
+        self.assertEqual(code, 0)
+        self.assertTrue(data["local"])
+        self.assertTrue(data["dry_run"])
+        self.assertEqual(data["results"][0]["status"], "dry_run")
+        self.assertEqual(
+            data["results"][0]["target"],
+            "registry.cn-shanghai.aliyuncs.com/lgn/nginx:alpine",
+        )
+
+    def test_sync_local_missing_config(self):
+        env = {k: v for k, v in os.environ.items() if not k.startswith("ALIYUN_")}
+        code, data = run_cli("sync", "--local", "--image", "nginx:alpine", env=env)
+        self.assertEqual(code, 2)
+        self.assertIn("ALIYUN_REGISTRY", data["missing"])
 
     def test_status(self):
         code, data = run_cli("status")
