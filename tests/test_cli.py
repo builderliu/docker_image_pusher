@@ -1,5 +1,4 @@
 import json
-import os
 import subprocess
 import sys
 import tempfile
@@ -67,7 +66,7 @@ class CliTest(unittest.TestCase):
         code, data = run_cli("help")
         self.assertEqual(code, 0)
         self.assertIn("commands", data)
-        self.assertEqual(set(data["commands"]), {"help", "list", "validate", "add", "sync"})
+        self.assertEqual(set(data["commands"]), {"help", "list", "validate", "add", "sync", "status"})
         self.assertIn("ALIYUN_REGISTRY", data["environment"])
         self.assertIn("0", data["exit_codes"])
 
@@ -108,26 +107,17 @@ class CliTest(unittest.TestCase):
             self.assertEqual(active_lines(manifest.read_text(encoding="utf-8")), ["nginx:alpine", "redis:7"])
 
     def test_sync_dry_run(self):
-        env = dict(os.environ)
-        env.update(
-            ALIYUN_REGISTRY="registry.cn-shanghai.aliyuncs.com",
-            ALIYUN_NAME_SPACE="lgn",
-        )
-        code, data = run_cli("sync", "--dry-run", "--image", "nginx:alpine", env=env)
+        code, data = run_cli("sync", "--dry-run")
         self.assertEqual(code, 0)
-        self.assertTrue(data["ok"])
         self.assertTrue(data["dry_run"])
-        self.assertEqual(data["results"][0]["status"], "dry_run")
-        self.assertEqual(
-            data["results"][0]["target"],
-            "registry.cn-shanghai.aliyuncs.com/lgn/nginx:alpine",
-        )
+        self.assertTrue(data["manifest"].endswith("images.txt"))
+        self.assertIn(data["action"], ("commit_and_push", "push", "workflow_dispatch"))
 
-    def test_sync_missing_config(self):
-        env = {k: v for k, v in os.environ.items() if not k.startswith("ALIYUN_")}
-        code, data = run_cli("sync", "--image", "nginx:alpine", env=env)
-        self.assertEqual(code, 2)
-        self.assertIn("ALIYUN_REGISTRY", data["missing"])
+    def test_status(self):
+        code, data = run_cli("status")
+        self.assertEqual(code, 0)
+        self.assertIn("id", data)
+        self.assertIn("status", data)
 
 
 if __name__ == "__main__":

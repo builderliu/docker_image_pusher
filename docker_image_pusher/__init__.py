@@ -1,5 +1,5 @@
 """Docker image pusher core and CLI."""
 
-from .core import Config, ImageSpec, parse_manifest, sync_spec
+from .core import ImageSpec, parse_manifest, target_image
 
-__all__ = ["Config", "ImageSpec", "parse_manifest", "sync_spec"]
+__all__ = ["ImageSpec", "parse_manifest", "target_image"]

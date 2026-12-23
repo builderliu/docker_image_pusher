@@ -1,34 +1,14 @@
-"""Core logic for parsing image manifests and syncing images to Aliyun.
+"""Manifest parsing and target-name computation.
 
-This mirrors the shell logic in .github/workflows/docker.yaml so local CLI runs
-and GitHub Actions produce identical target image names.
+Rules mirror .github/workflows/docker.yaml so previews match the actual
+GitHub Actions sync result. No Docker commands are executed locally.
 """
 
 from __future__ import annotations
 
 import os
-import re
-import subprocess
-import time
 from dataclasses import dataclass
-from typing import Iterable, List, Optional, Sequence
-
-
-@dataclass
-class Config:
-    registry: str
-    namespace: str
-    user: str
-    password: str
-
-    @classmethod
-    def from_env(cls) -> "Config":
-        return cls(
-            registry=os.environ.get("ALIYUN_REGISTRY", "").strip(),
-            namespace=os.environ.get("ALIYUN_NAME_SPACE", "").strip(),
-            user=os.environ.get("ALIYUN_REGISTRY_USER", "").strip(),
-            password=os.environ.get("ALIYUN_REGISTRY_PASSWORD", ""),
-        )
+from typing import Iterable, List
 
 
 @dataclass
@@ -165,95 +145,3 @@ def target_image(spec: ImageSpec, registry: str = "", namespace: str = "") -> st
     return "/".join(parts)
 
 
-def docker_login(
-    registry: str,
-    user: str,
-    password: str,
-    attempts: int = 3,
-    retry_delay: int = 10,
-) -> tuple:
-    """Log in to the registry with retries; password is passed via stdin."""
-    last_error = ""
-    for attempt in range(1, attempts + 1):
-        proc = subprocess.run(
-            ["docker", "login", "--username", user, "--password-stdin", registry],
-            input=password,
-            text=True,
-            capture_output=True,
-        )
-        if proc.returncode == 0:
-            return True, ""
-        last_error = (proc.stderr or proc.stdout).strip()
-        if attempt < attempts:
-            time.sleep(retry_delay)
-    return False, last_error
-
-
-def _extract_digest(output: str) -> str:
-    match = re.search(r"digest:\s*(sha256:[0-9a-f]+)", output)
-    return match.group(1) if match else ""
-
-
-def sync_spec(
-    spec: ImageSpec,
-    registry: str = "",
-    namespace: str = "",
-    dry_run: bool = False,
-) -> dict:
-    """Pull, tag, push and clean up one image; return a structured result."""
-    target = target_image(spec, registry, namespace)
-    result = {
-        "source": spec.raw,
-        "target": target,
-        "status": "dry_run" if dry_run else "ok",
-        "digest": "",
-        "error": "",
-    }
-    if dry_run:
-        return result
-
-    steps = (
-        ("pull", ["docker", "pull", spec.raw]),
-        ("tag", ["docker", "tag", spec.image, target]),
-        ("push", ["docker", "push", target]),
-    )
-    for step, cmd in steps:
-        proc = subprocess.run(cmd, text=True, capture_output=True)
-        if proc.returncode != 0:
-            result["status"] = "failed"
-            result["error"] = f"{step}: {(proc.stderr or proc.stdout).strip()}"
-            return result
-        if step == "push":
-            result["digest"] = _extract_digest(proc.stdout)
-
-    for ref in (spec.image, target):
-        subprocess.run(["docker", "rmi", ref], text=True, capture_output=True)
-    return result
-
-
-def sync_all(
-    specs: Sequence[ImageSpec],
-    config: Config,
-    dry_run: bool = False,
-    login: bool = True,
-) -> List[dict]:
-    """Log in once and sync all specs, continuing past individual failures."""
-    if not dry_run and login:
-        ok, error = docker_login(
-            config.registry, config.user, config.password
-        )
-        if not ok:
-            return [
-                {
-                    "source": spec.raw,
-                    "target": target_image(spec, config.registry, config.namespace),
-                    "status": "failed",
-                    "digest": "",
-                    "error": f"login: {error}",
-                }
-                for spec in specs
-            ]
-    return [
-        sync_spec(spec, config.registry, config.namespace, dry_run=dry_run)
-        for spec in specs
-    ]

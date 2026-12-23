@@ -1,6 +1,9 @@
 """Command-line interface designed for both humans and AI agents.
 
-All commands emit JSON on stdout. Exit codes:
+The actual image sync runs in GitHub Actions; this CLI manages the manifest,
+triggers the workflow, and reports run status. All commands emit JSON on stdout.
+
+Exit codes:
   0 - success
   1 - operation failed
   2 - configuration or input error
@@ -12,62 +15,62 @@ import argparse
 import json
 import sys
 from pathlib import Path
+from typing import Optional
 
-from .core import (
-    Config,
-    active_lines,
-    parse_manifest,
-    read_manifest,
-    sync_all,
-)
+from . import actions
+from .core import active_lines, parse_manifest, read_manifest
 
 DEFAULT_MANIFEST = "images.txt"
 
 HELP_DATA = {
     "name": "docker-image-pusher",
-    "description": "同步 Docker 镜像到阿里云镜像仓库（输出 JSON，便于 AI 调用）",
-    "invocation": "docker-image-pusher <command> [options]",
+    "description": "通过 GitHub Actions 将镜像同步到阿里云镜像仓库（输出 JSON，便于 AI 调用）",
+    "invocation": "dip <command> [options]",
+    "workflow": "提交 images.txt 或 workflow_dispatch 触发 .github/workflows/docker.yaml，由远端 runner 执行 docker pull/tag/push",
     "common_options": {
         "--manifest": f"镜像清单路径 (默认 {DEFAULT_MANIFEST})",
-        "--registry": "覆盖 ALIYUN_REGISTRY",
-        "--namespace": "覆盖 ALIYUN_NAME_SPACE",
+        "--registry": "预览目标名时覆盖 ALIYUN_REGISTRY",
+        "--namespace": "预览目标名时覆盖 ALIYUN_NAME_SPACE",
     },
     "commands": {
         "help": {
             "description": "返回 JSON 格式的命令说明（AI 发现入口）",
             "arguments": {"topic": "可选，只返回指定命令的说明"},
-            "example": "docker-image-pusher help sync",
+            "example": "dip help sync",
         },
         "list": {
-            "description": "列出清单中的镜像及计算后的目标名",
+            "description": "列出清单中的镜像及计算后的目标名（不触发同步）",
             "arguments": {},
-            "example": "docker-image-pusher list",
+            "example": "dip list",
         },
         "validate": {
             "description": "解析镜像引用并预览目标名，不写文件",
             "arguments": {"images": "一个或多个镜像引用，可带 tag/@sha256/--platform"},
-            "example": "docker-image-pusher validate --platform=linux/arm64 alpine",
+            "example": "dip validate --platform=linux/arm64 alpine",
         },
         "add": {
-            "description": "向清单追加镜像（自动去重）",
+            "description": "向清单追加镜像（自动去重，不触发同步）",
             "arguments": {"images": "一个或多个镜像引用"},
-            "example": "docker-image-pusher add ghcr.io/immich-app/immich-server:v3",
+            "example": "dip add ghcr.io/immich-app/immich-server:v3",
         },
         "sync": {
-            "description": "拉取、打标、推送到阿里云，逐个镜像返回结果",
+            "description": "触发 GitHub Actions 同步清单中的镜像；清单有改动时自动提交并推送",
             "arguments": {
-                "--image": "只同步指定镜像，不读取清单",
-                "--dry-run": "仅预览目标名，不执行 docker 命令",
-                "--no-login": "跳过 docker login（已登录时使用）",
+                "--wait": "等待 Action 运行结束并返回最终状态",
+                "--dry-run": "只预览将采用的触发方式和清单，不执行 git/gh",
+                "--message": "清单有改动时使用的 commit 信息",
             },
-            "example": "docker-image-pusher sync --dry-run",
+            "example": "dip add nginx:alpine && dip sync --wait",
+        },
+        "status": {
+            "description": "查询最近一次（或指定）GitHub Actions 运行状态",
+            "arguments": {"run-id": "可选，指定 run ID"},
+            "example": "dip status",
         },
     },
     "environment": {
-        "ALIYUN_REGISTRY": "阿里云仓库地址，sync 必需",
-        "ALIYUN_NAME_SPACE": "阿里云命名空间，sync 必需",
-        "ALIYUN_REGISTRY_USER": "阿里云仓库用户名，sync 必需",
-        "ALIYUN_REGISTRY_PASSWORD": "阿里云仓库密码，sync 必需（只从环境变量读，不作为命令参数）",
+        "ALIYUN_REGISTRY": "远端 Action 从 GitHub Secrets 读取；本机仅用于 list/validate 预览完整目标名",
+        "ALIYUN_NAME_SPACE": "同上",
     },
     "exit_codes": {
         "0": "成功",
@@ -89,12 +92,12 @@ def _parser() -> argparse.ArgumentParser:
         default=DEFAULT_MANIFEST,
         help=f"镜像清单路径 (默认 {DEFAULT_MANIFEST})",
     )
-    common.add_argument("--registry", help="覆盖 ALIYUN_REGISTRY")
-    common.add_argument("--namespace", help="覆盖 ALIYUN_NAME_SPACE")
+    common.add_argument("--registry", help="预览目标名时覆盖 ALIYUN_REGISTRY")
+    common.add_argument("--namespace", help="预览目标名时覆盖 ALIYUN_NAME_SPACE")
 
     parser = argparse.ArgumentParser(
-        prog="docker_image_pusher",
-        description="同步 Docker 镜像到阿里云镜像仓库（输出 JSON，便于 AI 调用）",
+        prog="dip",
+        description="通过 GitHub Actions 同步 Docker 镜像到阿里云（输出 JSON，便于 AI 调用）",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -109,10 +112,13 @@ def _parser() -> argparse.ArgumentParser:
     add = sub.add_parser("add", parents=[common], help="向清单追加镜像（自动去重）")
     add.add_argument("images", nargs="+", help="要追加的镜像引用")
 
-    sync = sub.add_parser("sync", parents=[common], help="拉取、打标、推送到阿里云")
-    sync.add_argument("--image", nargs="+", help="只同步指定镜像，不读取清单")
-    sync.add_argument("--dry-run", action="store_true", help="仅预览目标名，不执行 docker 命令")
-    sync.add_argument("--no-login", action="store_true", help="跳过 docker login（已登录时使用）")
+    sync = sub.add_parser("sync", parents=[common], help="触发 GitHub Actions 同步")
+    sync.add_argument("--wait", action="store_true", help="等待 Action 运行结束并返回最终状态")
+    sync.add_argument("--dry-run", action="store_true", help="只预览触发方式，不执行 git/gh")
+    sync.add_argument("--message", default="chore: sync images", help="清单改动时的 commit 信息")
+
+    status = sub.add_parser("status", help="查询 GitHub Actions 运行状态")
+    status.add_argument("run_id", nargs="?", help="指定 run ID，默认最近一次")
 
     return parser
 
@@ -134,11 +140,20 @@ def cmd_help(args: argparse.Namespace) -> int:
     )
 
 
+def _manifest_path(value: str) -> str:
+    """Resolve the default manifest against the project root for global calls."""
+    path = Path(value)
+    if path.is_absolute() or value != DEFAULT_MANIFEST:
+        return str(path)
+    return str(Path(actions.repo_root()) / DEFAULT_MANIFEST)
+
+
 def cmd_list(args: argparse.Namespace) -> int:
-    path = Path(args.manifest)
+    manifest = _manifest_path(args.manifest)
+    path = Path(manifest)
     if not path.is_file():
         return _emit({"error": f"manifest not found: {path}"}, 2)
-    specs = parse_manifest(active_lines(read_manifest(args.manifest)))
+    specs = parse_manifest(active_lines(read_manifest(manifest)))
     return _emit([spec.to_dict(args.registry or "", args.namespace or "") for spec in specs])
 
 
@@ -148,7 +163,7 @@ def cmd_validate(args: argparse.Namespace) -> int:
 
 
 def cmd_add(args: argparse.Namespace) -> int:
-    path = Path(args.manifest)
+    path = Path(_manifest_path(args.manifest))
     text = path.read_text(encoding="utf-8") if path.is_file() else ""
     existing = set(active_lines(text))
     added, skipped = [], []
@@ -172,53 +187,28 @@ def cmd_add(args: argparse.Namespace) -> int:
 
 
 def cmd_sync(args: argparse.Namespace) -> int:
-    config = Config.from_env()
-    if args.registry:
-        config.registry = args.registry
-    if args.namespace:
-        config.namespace = args.namespace
+    manifest = _manifest_path(args.manifest)
+    path = Path(manifest)
+    if not path.is_file():
+        return _emit({"error": f"manifest not found: {path}"}, 2)
+    try:
+        result = actions.trigger(
+            manifest,
+            message=args.message,
+            dry_run=args.dry_run,
+        )
+        if args.wait and not args.dry_run and result.get("run"):
+            result["run"] = actions.wait_for_run(result["run"]["id"])
+    except actions.ActionError as exc:
+        return _emit({"error": str(exc)}, 1)
+    return _emit(result)
 
-    if args.image:
-        specs = parse_manifest(args.image)
-    else:
-        path = Path(args.manifest)
-        if not path.is_file():
-            return _emit({"error": f"manifest not found: {path}"}, 2)
-        specs = parse_manifest(active_lines(read_manifest(args.manifest)))
 
-    if not specs:
-        return _emit({"ok": True, "dry_run": args.dry_run, "count": 0, "results": []})
-
-    if not args.dry_run:
-        missing = [
-            name
-            for name, value in (
-                ("ALIYUN_REGISTRY", config.registry),
-                ("ALIYUN_NAME_SPACE", config.namespace),
-                ("ALIYUN_REGISTRY_USER", config.user),
-                ("ALIYUN_REGISTRY_PASSWORD", config.password),
-            )
-            if not value
-        ]
-        if missing:
-            return _emit({"error": "missing environment variables", "missing": missing}, 2)
-
-    results = sync_all(
-        specs,
-        config,
-        dry_run=args.dry_run,
-        login=not args.no_login,
-    )
-    all_ok = all(r["status"] in ("ok", "dry_run") for r in results)
-    return _emit(
-        {
-            "ok": all_ok,
-            "dry_run": args.dry_run,
-            "count": len(results),
-            "results": results,
-        },
-        0 if all_ok else 1,
-    )
+def cmd_status(args: argparse.Namespace) -> int:
+    try:
+        return _emit(actions.latest_run(args.run_id))
+    except actions.ActionError as exc:
+        return _emit({"error": str(exc)}, 1)
 
 
 def main(argv: Optional[list] = None) -> int:
@@ -229,6 +219,7 @@ def main(argv: Optional[list] = None) -> int:
         "validate": cmd_validate,
         "add": cmd_add,
         "sync": cmd_sync,
+        "status": cmd_status,
     }
     return handlers[args.command](args)
 
