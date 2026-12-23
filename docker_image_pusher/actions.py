@@ -10,11 +10,12 @@ import json
 import re
 import shutil
 import subprocess
+import time
 from pathlib import Path
 from typing import Optional
 
 WORKFLOW = "docker.yaml"
-RUN_FIELDS = "databaseId,status,conclusion,displayTitle,url,createdAt,updatedAt,headBranch,event"
+RUN_FIELDS = "databaseId,status,conclusion,displayTitle,url,createdAt,updatedAt,headBranch,event,headSha"
 
 
 class ActionError(Exception):
@@ -70,19 +71,41 @@ def git_state(root: str, manifest: str) -> dict:
     }
 
 
-def latest_run(run_id: Optional[str] = None) -> dict:
+def _normalize_run(item: dict) -> dict:
+    if isinstance(item, dict) and "databaseId" in item:
+        item["id"] = item.pop("databaseId")
+    return item
+
+
+def latest_run(run_id: Optional[str] = None, limit: int = 1) -> dict:
     root = repo_root()
     if run_id:
         cmd = [gh_bin(), "run", "view", run_id]
     else:
-        cmd = [gh_bin(), "run", "list", "--limit", "1"]
+        cmd = [gh_bin(), "run", "list", "--limit", str(limit)]
     cmd += ["-R", repo_slug(root), "--json", RUN_FIELDS]
     proc = _run(cmd, cwd=root)
     data = json.loads(proc.stdout)
-    item = data[0] if isinstance(data, list) and data else data
-    if isinstance(item, dict) and "databaseId" in item:
-        item["id"] = item.pop("databaseId")
-    return item
+    if isinstance(data, list):
+        items = [_normalize_run(item) for item in data]
+        return items[0] if limit == 1 and items else items
+    return _normalize_run(data)
+
+
+def _find_run(action: str, before_id: Optional[int], head_sha: str) -> dict:
+    """Wait briefly for GitHub to register the run just triggered."""
+    for _ in range(10):
+        runs = latest_run(limit=5)
+        if action == "workflow_dispatch":
+            for run in runs:
+                if run.get("id") != before_id and run.get("event") == "workflow_dispatch":
+                    return run
+        else:
+            for run in runs:
+                if run.get("headSha") == head_sha:
+                    return run
+        time.sleep(1)
+    return latest_run()
 
 
 def trigger(
@@ -112,6 +135,14 @@ def trigger(
     if dry_run:
         return plan
 
+    if action == "workflow_dispatch":
+        try:
+            before_id = latest_run().get("id")
+        except ActionError:
+            before_id = None
+    else:
+        before_id = None
+
     if action == "commit_and_push":
         _run(["git", "add", "--", manifest], cwd=root)
         _run(["git", "commit", "-m", message], cwd=root)
@@ -124,7 +155,8 @@ def trigger(
             cwd=root,
         )
 
-    return {"triggered": True, **plan, "run": latest_run()}
+    head_sha = _run(["git", "rev-parse", "HEAD"], cwd=root).stdout.strip()
+    return {"triggered": True, **plan, "run": _find_run(action, before_id, head_sha)}
 
 
 def wait_for_run(run_id: str) -> dict:
