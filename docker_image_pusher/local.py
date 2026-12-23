@@ -59,6 +59,8 @@ def docker_login(
             ["docker", "login", "--username", user, "--password-stdin", registry],
             input=password,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             capture_output=True,
         )
         if proc.returncode == 0:
@@ -98,7 +100,9 @@ def sync_spec(
         ("push", ["docker", "push", target]),
     )
     for step, cmd in steps:
-        proc = subprocess.run(cmd, text=True, capture_output=True)
+        proc = subprocess.run(
+            cmd, text=True, encoding="utf-8", errors="replace", capture_output=True
+        )
         if proc.returncode != 0:
             result["status"] = "failed"
             result["error"] = f"{step}: {(proc.stderr or proc.stdout).strip()}"

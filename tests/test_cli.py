@@ -18,6 +18,8 @@ def run_cli(*argv, env=None):
         [sys.executable, "-m", "docker_image_pusher", *argv],
         cwd=str(ROOT),
         text=True,
+        encoding="utf-8",
+        errors="replace",
         capture_output=True,
         env=env,
     )

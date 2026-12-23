@@ -23,7 +23,14 @@ class ActionError(Exception):
 
 
 def _run(cmd, cwd=None, check=True) -> subprocess.CompletedProcess:
-    proc = subprocess.run(cmd, cwd=cwd, text=True, capture_output=True)
+    proc = subprocess.run(
+        cmd,
+        cwd=cwd,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        capture_output=True,
+    )
     if check and proc.returncode != 0:
         raise ActionError((proc.stderr or proc.stdout).strip() or f"command failed: {' '.join(cmd)}")
     return proc
@@ -73,7 +80,9 @@ def git_state(root: str, manifest: str) -> dict:
 
 def _normalize_run(item: dict) -> dict:
     if isinstance(item, dict) and "databaseId" in item:
-        item["id"] = item.pop("databaseId")
+        item["id"] = str(item.pop("databaseId"))
+    elif isinstance(item, dict) and "id" in item:
+        item["id"] = str(item["id"])
     return item
 
 
@@ -167,7 +176,7 @@ def wait_for_run(run_id: str) -> dict:
     root = repo_root()
     _run(
         [
-            gh_bin(), "run", "watch", run_id,
+            gh_bin(), "run", "watch", str(run_id),
             "-R", repo_slug(root),
             "--interval", "15",
             "--exit-status",
